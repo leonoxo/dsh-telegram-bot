@@ -29,7 +29,9 @@ function makeAgent(id, cwd, idleMs) {
       return new Promise((resolve) => setImmediate(resolve))
         .then(() => (this.received.length === 0 ? undefined : new Promise((resolve) => setTimeout(resolve, idleMs))))
     },
-    cancel() {},
+    cancelled: [],
+    inbox: { nextStep: [], nextTurn: [], cleared: 0, clear() { this.cleared += 1 } },
+    cancel(...args) { this.cancelled.push(args) },
     emit(name, ...args) { events.emit(name, ...args) },
   }
 }
@@ -127,7 +129,7 @@ function makeContext(agent) {
         return goalState.current
       },
     },
-    agents: { get: () => undefined, create: async () => ({ agent }), resume: async () => ({ agent }) },
+    agents: { get: (id) => (id === agent.session.id ? agent : undefined), create: async () => ({ agent }), resume: async () => ({ agent }) },
     sessionQuery: {
       listSessions: async () => [],
       readTitleSnapshot: async () => ({ title: { title: 'Generated title' } }),
@@ -379,6 +381,9 @@ test('stop settles a running Telegram turn without duplicates', async () => {
       call.method === 'sendMessage' && typeof call.body?.text === 'string' && call.body.text.includes('Stopped.'),
     )
     assert.equal(stopped.length, 1)
+    // Like the Web UI's stop: the work stops, unseen messages stay.
+    assert.deepEqual(result.agent.cancelled, [[{ kind: 'user' }, { keepInbox: true }]])
+    assert.equal(result.agent.inbox.cleared, 0)
   } finally {
     result.cleanup()
   }

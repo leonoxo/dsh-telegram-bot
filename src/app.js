@@ -79,6 +79,7 @@ import {
 } from './formatting.js'
 import { admitText, promptRequestId } from './admission.js'
 import { STEER_REACTION, busyMode, clearTelegramInbox, steerPrompt } from './steer.js'
+import { forgetWithdrawn, noteHandedOver, restoreLost } from './handover.js'
 import { postPrincipal, telegramUserPrincipal } from './sender.js'
 import { clientTimeZone, formatTelegramDate, resolveTimeZone } from './clock.js'
 import { loadState, STATE_PATH } from './state.js'
@@ -2699,6 +2700,29 @@ export function apply(ctx, config) {
   }
 
   /**
+   * Give the agent back the topic's messages that a cut turn took from the
+   * inbox but never recorded (see `handover.js`), and tell the sender about
+   * one that could not be delivered.
+   * @param chat - topic state.
+   * @param sessionId - the topic's session.
+   * @param reason - the `turn/end` reason.
+   */
+  function restoreHandedOver(chat, sessionId, reason) {
+    const agent = ctx.get('agents')?.get(sessionId)
+    if (agent === undefined) return
+    const { restored, failed } = restoreLost(chat, agent, reason)
+    if (restored.length > 0) {
+      // The new turn answers in the topic even with mirroring off.
+      chat.steerFollow = true
+      warn(`a cut turn dropped ${restored.join(', ')} before the agent saw it; handed back`)
+    }
+    if (failed.length > 0) {
+      warn(`${failed.join(', ')} never reached the agent`)
+      fireAndForget('handover-failed', () => sendPlain(chat.chatId, tr('⚠️ A message did not reach the agent. Please send it again.', '⚠️ Сообщение не дошло до агента. Отправь его ещё раз.'), bridgeAbort.signal, chat.threadId))
+    }
+  }
+
+  /**
    * Mirror turns that started outside Telegram into the session's topic.
    * Telegram-started turns are handled by the per-agent listeners.
    * @param session - session that appended the event.
@@ -2708,6 +2732,16 @@ export function apply(ctx, config) {
     if (lifetime === undefined) return
     const chat = chatForSession(session?.id)
     if (chat === undefined) return
+    // After the turn has ended, so the hand-back is a new turn's input.
+    if (event.type === 'turn/end') {
+      setImmediate(() => {
+        try {
+          if (lifetime !== undefined) restoreHandedOver(chat, session.id, event.data?.reason)
+        } catch (error) {
+          reportError('handover', error)
+        }
+      })
+    }
     // A steered message may open a turn of its own (the previous one ended as
     // it landed); that turn is shown even with mirroring off. Once a turn ends
     // with nothing left in the inbox, every steered message has been taken.
@@ -2916,14 +2950,16 @@ export function apply(ctx, config) {
         return false
       }
       let requestId
+      const prompt = { text, attachments, ...promptDetails(chat, messageId), clientTimeZone: clientTimeZone(messageTimeZone()) }
       try {
-        requestId = await steerPrompt(ctx, agent, { chatId: chat.chatId, messageId, text, attachments, ...promptDetails(chat, messageId), clientTimeZone: clientTimeZone(messageTimeZone()) }, signal, principals)
+        requestId = await steerPrompt(ctx, agent, { chatId: chat.chatId, messageId, ...prompt }, signal, principals)
       } catch (error) {
         // Not admitted: the bot's queue still delivers it after the turn.
         reportError('steer', error)
         return false
       }
       if (requestId === undefined) return false
+      noteHandedOver(chat, requestId, prompt)
       // If the turn ended just before the message landed, DSH opens a new turn
       // for it; follow that turn in the topic even when mirroring is off.
       chat.steerFollow = true
@@ -3012,6 +3048,7 @@ export function apply(ctx, config) {
         admitted = admitText(ctx, { sessionId: chat.sessionId, chatId: chat.chatId, messageId, text, clientTimeZone: zone }, signal)
         if (admitted !== false) await admitted
       }
+      const handedOver = { text, attachments, ...details, clientTimeZone: zone }
       if (!admitted) {
         const id = randomUUID()
         telegramMessageIds.add(id)
@@ -3022,6 +3059,7 @@ export function apply(ctx, config) {
         const rpcId = Number.isSafeInteger(messageId) ? promptRequestId(chat.chatId, messageId) : undefined
         agent.followup({ id, role: 'user', content: [...(text.trim().length === 0 ? [] : [{ type: 'text', text }]), ...attachments], source: { kind: 'user', ...(rpcId === undefined ? {} : { rpcId }), ...(rpcId === undefined || zone === undefined ? {} : { clientTimeZone: zone }), ...(principal === undefined ? {} : { principal }), ...(envelope === undefined ? {} : { envelope }) } })
       }
+      if (Number.isSafeInteger(messageId)) noteHandedOver(chat, promptRequestId(chat.chatId, messageId), handedOver)
       // The turn/end listener finalizes the Telegram turn. whenIdle is only a
       // fallback for the turn that started this epoch, never a queued turn.
       void agent.whenIdle().then(() => {
@@ -5837,7 +5875,9 @@ export function apply(ctx, config) {
       let queued = chatState.pendingPrompts?.length ?? 0
       chatState.pendingPrompts = []
       try {
-        queued += clearTelegramInbox(ctx.get('agents')?.get(chatState.sessionId), chatState.chatId)
+        const agent = ctx.get('agents')?.get(chatState.sessionId)
+        queued += clearTelegramInbox(agent, chatState.chatId)
+        forgetWithdrawn(chatState, agent)
       } catch (error) {
         reportError('clear', error)
       }
@@ -5867,19 +5907,17 @@ export function apply(ctx, config) {
         chatState.turnSource = undefined
         chatState.awaitingTurn = false
         chatState.activeTurn = undefined
-        chatState.pendingPrompts = []
-        chatState.steerFollow = false
         chatState.turnEpoch = (chatState.turnEpoch ?? 0) + 1
-        try {
-          ctx.get('agents')?.get(chatState.sessionId)?.inbox?.clear()
-        } catch {
-          // Already idle or inbox unavailable.
-        }
         clearEditTimer(chatState)
         clearAuxTimers(chatState)
         cancelQuestionsForChat(chatState)
+        // Stop stops the work, as the Web UI's stop button does: messages the
+        // agent has not seen yet stay and get a turn of their own (DSH starts
+        // it after this one ends; the topic follows it). /clear drops them.
+        const agent = ctx.get('agents')?.get(chatState.sessionId)
+        chatState.steerFollow = hasPendingInput(agent) || (chatState.handedOver?.size ?? 0) > 0
         try {
-          ctx.get('agents')?.get(chatState.sessionId)?.cancel({ kind: 'user' })
+          agent?.cancel({ kind: 'user' }, { keepInbox: true })
         } catch {
           // Already idle or disposed.
         }
@@ -5904,6 +5942,10 @@ export function apply(ctx, config) {
         chatState.messageId = null
         resetAux(chatState)
         await publishStatus({ lastOutcome: 'stopped', lastStopAt: Date.now() })
+        // The bot's own queue (busyMessages: queue) is kept too; its next
+        // message starts now and the rest follow as before.
+        const queued = chatState.pendingPrompts?.shift()
+        if (queued !== undefined) fireAndForget('stop-queue', () => runAgent(chatState, queued.text, bridgeAbort.signal, queued.attachments ?? [], queued.messageId))
       } finally {
         chatState.stopping = false
       }

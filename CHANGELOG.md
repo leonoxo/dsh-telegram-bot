@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.16.0
+
+- `/stop` keeps the messages the agent has not seen yet, as the Web UI's stop button does, and they get a turn of their own; it used to drop them, including one sent a moment before the stop. `/clear` still drops them. The bot's own queue (`busyMessages: queue`) is kept the same way.
+- A Telegram message that DSH took out of the inbox for a step and then dropped, because the turn was stopped or failed before that step opened, is handed to the agent again with its text, sender and zone. DSH 0.2.3 returns such messages itself; there they are still pending and nothing is done. One lost twice is not retried: the topic is told it did not reach the agent.
+
 ## 0.15.1
 
 - The shared helpers now come from `@soffits/dsh-plugin-sdk` (its `/channel` part), which replaced `@soffits/dsh-channel-core`; nothing else changed.
