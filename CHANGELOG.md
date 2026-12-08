@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.1
+
+- Settings → Telegram: the Discard, Restart and Save buttons stay on one line each in translated languages. With the Chinese labels they wrapped onto two or three lines when the panel was narrow; now the status message and the button group wrap onto separate rows instead, and the buttons keep their width. Contributed by @leonoxo.
+
 ## 0.20.0
 
 - The subagent status card in a topic is one line per subagent instead of one per run, so it stays short however many times a subagent runs: a subagent that runs again updates its line. Each line shows the name the subagent was created with (instead of `subagent <id>`), its state, and the time of its current or last run; the model is named once in the header when they all share it. With more than six subagents the finished ones fold into one `✓ N done` line, at most six lines show and `+N more` says how many are left out. The card and `/agents` have Chinese texts. Names and `/agents` were empty before because DSH no longer has the lookup the SDK used; this release moves to `@soffits/dsh-plugin-sdk` 0.3.0, which reads the parent's catalog instead.
