@@ -13,9 +13,9 @@ const SOURCE = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8'
 const CSS = SOURCE.match(/const CSS = `([\s\S]*?)`/)?.[1]
 
 /** Rules of one selector as a declaration map, media queries flattened. */
-function declarations(selector) {
-  assert.ok(CSS, 'the settings page declares an injected stylesheet')
-  const text = CSS.replace(/@media[^{]*\{/g, '')
+function declarations(selector, css = CSS) {
+  assert.ok(css, 'the settings page declares an injected stylesheet')
+  const text = css.replace(/@media[^{]*\{/g, '')
   const merged = {}
   for (const match of text.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     const selectors = match[1].split(',').map((part) => part.trim())
@@ -43,4 +43,19 @@ test('the footer moves the button group instead of squeezing it', () => {
 
   const message = declarations('.dtb-message')
   assert.equal(message['min-height'], '20px', 'the status line keeps its height when it wraps')
+})
+
+test('the stacked footer sizes the status line by its text, not by a flex basis', () => {
+  const narrow = CSS.match(/@media \(max-width:560px\)\{([\s\S]*?\})\}/)?.[1]
+  assert.ok(narrow, 'the settings page has a narrow-screen block')
+  assert.equal(declarations('.dtb-footer', narrow)['flex-direction'], 'column')
+  assert.equal(
+    declarations('.dtb-message', narrow).flex,
+    'none',
+    'in a column the 180px basis of the status line would be its height',
+  )
+})
+
+test('the button group stays at the right when it wraps below the status line', () => {
+  assert.equal(declarations('.dtb-footerActions')['margin-left'], 'auto')
 })
